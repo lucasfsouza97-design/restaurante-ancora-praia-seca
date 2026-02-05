@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Âncora de Praia Seca - Sistema de Comanda</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            primary: '#DC2626',
+            secondary: '#1F2937',
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    @media print {
+      body * { visibility: hidden; }
+      .print-area, .print-area * { visibility: visible; }
+      .print-area { position: absolute; left: 0; top: 0; width: 80mm; }
+    }
+  </style>
+</head>
+<body class="bg-gray-900">
+  <div id="app"></div>
+
+  <script>
+    const API_URL = window.location.hostname === 'localhost' 
+      ? 'http://localhost:3000/api' 
+      : '/api';
+
+    const SENHA_ADMIN = '1234';
+
+    const state = {
+      currentView: 'home',
+      garcons: [],
+      produtos: [],
+      mesas: [],
+      comandas: [],
+      selectedGarcom: null,
+      selectedMesa: null,
+      carrinho: [],
+      comandaAtual: null,
+      autenticado: false,
+      relatorios: {
+        dataInicio: new Date().toISOString().split('T')[0],
+        dataFim: new Date().toISOString().split('T')[0],
+        vendas: [],
+        produtosMaisVendidos: [],
+        resumo: null
+      }
+    };
+
+    async function fetchData() {
+      try {
+        const [garcons, produtos, mesas, comandas] = await Promise.all([
+          fetch(`${API_URL}/garcons`).then(r => r.json()),
+          fetch(`${API_URL}/produtos`).then(r => r.json()),
+          fetch(`${API_URL}/mesas`).then(r => r.json()),
+          fetch(`${API_URL}/comandas`).then(r => r.json())
+        ]);
+        state.garcons = garcons;
+        state.produtos = produtos;
+        state.mesas = mesas;
+        state.comandas = comandas;
+      } catch (error) {
+        console.error('Erro ao carregar dados:', error);
+      }
+    }
+
+    async function fetchRelatorios() {
+      try {
+        const params = new URLSearchParams({
+          data_inicio: state.relatorios.dataInicio,
+          data_fim: state.relatorios.dataFim
+        });
+        
+        const [vendas, produtos, resumo] = await Promise.all([
+          fetch(`${API_URL}/relatorios/vendas-diarias?${params}`).then(r => r.json()),
+          fetch(`${API_URL}/relatorios/produtos-mais-vendidos?${params}`).then(r => r.json()),
+          fetch(`${API_URL}/relatorios/resumo-geral?${params}`).then(r => r.json())
+        ]);
+        
+        state.relatorios.vendas = vendas;
+        state.relatorios.produtosMaisVendidos = produtos;
+        state.relatorios.resumo = resumo;
+      } catch (error) {
+        console.error('Erro ao carregar relatórios:', error);
+      }
+    }
+
+    function formatCurrency(value) {
+      return `R$ ${parseFloat(value || 0).toFixed(2).replace('.', ',')}`;
+    }
+
+    function formatDate(isoDate) {
+      const date = new Date(isoDate);
+      return date.toLocaleString('pt-BR');
+    }
+
+    function formatDateOnly(isoDate) {
+      const date = new Date(isoDate);
+      return date.toLocaleDateString('pt-BR');
+    }
+
+    function groupByCategory(produtos) {
+      const groups = {};
+      produtos.forEach(p => {
+        if (!groups[p.categoria]) groups[p.categoria] = [];
+        groups[p.categoria].push(p);
+      });
+      return groups;
+    }
+
+    function render() {
+      const app = document.getElementById('app');
+      
+      if (state.currentView === 'home') {
+        app.innerHTML = `
+          <div class="min-h-screen flex flex-col items-center justify-center p-4 bg-gradient-to-br from-red-900 via-gray-900 to-black">
+            <div class="mb-8 text-center">
+              <h1 class="text-5xl font-bold text-white mb-2">⚓ Âncora de Praia Seca</h1>
+              <p class="text-red-400 text-lg">Sistema de Comanda Digital</p>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 w-full max-w-4xl">
+              <button onclick="changeView('garcom')" class="bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white font-bold py-8 px-6 rounded-lg shadow-2xl text-xl border-2 border-red-500 transform hover:scale-105 transition">
+                📱 Garçom<br><span class="text-sm">Fazer Pedidos</span>
+              </button>
+              <button onclick="solicitarSenhaAdmin()" class="bg-gradient-to-r from-gray-700 to-gray-800 hover:from-gray-800 hover:to-gray-900 text-white font-bold py-8 px-6 rounded-lg shadow-2xl text-xl border-2 border-gray-600 transform hover:scale-105 transition">
+                🔒 Administração<br><span class="text-sm">Fechar Contas</span>
+              </button>
+              <button onclick="solicitarSenhaRelatorios()" class="bg-gradient-to-r from-red-800 to-black hover:from-red-900 hover:to-gray-900 text-white font-bold py-8 px-6 rounded-lg shadow-2xl text-xl border-2 border-red-700 transform hover:scale-105 transition">
+                🔒 Relatórios<br><span class="text-sm">Vendas Diárias</span>
+              </button>
+            </div>
+            ${state.autenticado ? `<div class="mt-6"><button onclick="deslogar()" class="bg-red-600 hover:bg-red-700 text-white px-6 py-2 rounded">🔓 Deslogar</button></div>` : ''}
+          </div>
+        `;
+      } else if (state.currentView === 'garcom') {
+        renderGarcomView();
+      } else if (state.currentView === 'admin') {
+        if (!state.autenticado) {
+          changeView('home');
+          return;
+        }
+        renderAdminView();
+      } else if (state.currentView === 'pedido') {
+        renderPedidoView();
+      } else if (state.currentView === 'relatorios') {
+        if (!state.autenticado) {
+          changeView('home');
+          return;
+        }
+        renderRelatoriosView();
+      } else if (state.currentView === 'login') {
+        renderLoginView();
+      }
+    }
+
+    function renderGarcomView() {
+      const app = document.getElementById('app');
+      
+      if (!state.selectedGarcom) {
+        app.innerHTML = `
+          <div class="min-h-screen p-4 bg-gradient-to-br from-red-900 via-gray-900 to-black">
+            <button onclick="changeView('home')" class="mb-4 bg-gray-700 text-white px-4 py-2 rounded">← Voltar</button>
+            <h2 class="text-2xl font-bold mb-4 text-white">Selecione o Garçom</h2>
+            <div class="grid grid-cols-1 gap-3">
+              ${state.garcons.map(g => `
+                <button onclick="selectGarcom(${g.id})" class="bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 p-4 rounded-lg shadow text-left font-semibold text-white border border-red-500">
+                  👤 ${g.nome}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else if (!state.selectedMesa) {
+        app.innerHTML = `
+          <div class="min-h-screen p-4 bg-gradient-to-br from-red-900 via-gray-900 to-black">
+            <button onclick="state.selectedGarcom = null; render();" class="mb-4 bg-gray-700 text-white px-4 py-2 rounded">← Voltar</button>
+            <h2 class="text-2xl font-bold mb-2 text-white">Garçom: ${state.garcons.find(g => g.id === state.selectedGarcom)?.nome}</h2>
+            <p class="mb-4 text-red-400">Selecione a Mesa</p>
+            <div class="grid grid-cols-5 gap-3">
+              ${state.mesas.map(m => `
+                <button onclick="selectMesa(${m.numero})" class="bg-gradient-to-br from-gray-800 to-black hover:from-red-700 hover:to-red-800 p-4 rounded-lg shadow text-center font-bold text-lg text-white border-2 border-gray-700 hover:border-red-500">
+                  Mesa<br>${m.numero}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else {
+        changeView('pedido');
+      }
+    }
+
+    function renderPedidoView() {
+      const app = document.getElementById('app');
+      const grouped = groupByCategory(state.produtos);
+      const total = state.carrinho.reduce((sum, item) => sum + (item.preco_unitario * item.quantidade), 0);
+
+      app.innerHTML = `
+        <div class="min-h-screen p-4 bg-gradient-to-br from-red-900 via-gray-900 to-black">
+          <div class="flex justify-between items-center mb-4">
+            <button onclick="state.selectedMesa = null; render();" class="bg-gray-700 text-white px-4 py-2 rounded">← Voltar</button>
+            <div class="text-right">
+              <div class="font-bold text-white">Mesa ${state.selectedMesa}</div>
+              <div class="text-sm text-red-400">${state.garcons.find(g => g.id === state.selectedGarcom)?.nome}</div>
+            </div>
+          </div>
+
+          <div class="mb-4">
+            <h3 class="font-bold text-lg mb-2 text-white">Carrinho (${state.carrinho.length})</h3>
+            <div class="bg-gray-800 rounded-lg shadow p-4 mb-2 border border-red-900">
+              ${state.carrinho.length === 0 ? '<p class="text-gray-400">Nenhum item no carrinho</p>' : 
+                state.carrinho.map((item, idx) => `
+                  <div class="flex justify-between items-center mb-2 border-b border-gray-700 pb-2">
+                    <div class="flex-1">
+                      <div class="font-semibold text-white">${item.produto_nome}</div>
+                      <div class="text-sm text-gray-400">${item.quantidade}x ${formatCurrency(item.preco_unitario)}</div>
+                      ${item.observacao ? `<div class="text-xs text-red-400">Obs: ${item.observacao}</div>` : ''}
+                    </div>
+                    <div class="text-right">
+                      <div class="font-bold text-white">${formatCurrency(item.quantidade * item.preco_unitario)}</div>
+                      <button onclick="removeFromCart(${idx})" class="text-red-500 text-sm hover:text-red-400">Remover</button>
+                    </div>
+                  </div>
+                `).join('')
+              }
+              <div class="text-xl font-bold text-right mt-4 text-red-400">Total: ${formatCurrency(total)}</div>
+            </div>
+            ${state.carrinho.length > 0 ? `
+              <button onclick="finalizarPedido()" class="w-full bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white font-bold py-3 rounded-lg shadow-lg">
+                ✓ Enviar Pedido
+              </button>
+            ` : ''}
+          </div>
+
+          <h3 class="font-bold text-lg mb-2 text-white">Adicionar Produtos</h3>
+          <div class="space-y-2 max-h-96 overflow-y-auto">
+            ${Object.keys(grouped).map(cat => `
+              <details class="bg-gray-800 rounded border border-red-900" open>
+                <summary class="font-semibold bg-gradient-to-r from-red-700 to-red-800 text-white px-3 py-2 cursor-pointer rounded-t">${cat}</summary>
+                <div class="p-2">
+                  ${grouped[cat].map(p => `
+                    <div class="border-b border-gray-700 last:border-0 p-2 hover:bg-gray-700">
+                      <div class="flex justify-between items-start">
+                        <div class="flex-1">
+                          <div class="font-semibold text-white text-sm">${p.nome}</div>
+                          <div class="text-xs text-gray-400">${formatCurrency(p.preco)}</div>
+                        </div>
+                        <button onclick="addToCart(${p.id})" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1 rounded text-sm ml-2">
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              </details>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminView() {
+      const app = document.getElementById('app');
+      const comandasAbertas = state.comandas.filter(c => c.status === 'aberta');
+      const comandasFechadas = state.comandas.filter(c => c.status === 'fechada');
+
+      app.innerHTML = `
+        <div class="min-h-screen p-4 bg-gradient-to-br from-gray-900 via-black to-red-900">
+          <div class="flex justify-between items-center mb-4">
+            <button onclick="changeView('home')" class="bg-gray-700 text-white px-4 py-2 rounded">← Voltar</button>
+            <button onclick="deslogar()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded">🔓 Deslogar</button>
+          </div>
+          <h2 class="text-2xl font-bold mb-4 text-white">Administração - Comandas</h2>
+
+          <div class="mb-6">
+            <h3 class="text-xl font-bold mb-3 text-red-400">Comandas Abertas</h3>
+            ${comandasAbertas.length === 0 ? '<p class="text-gray-400">Nenhuma comanda aberta</p>' : 
+              comandasAbertas.map(c => `
+                <div class="bg-gray-800 rounded-lg shadow p-4 mb-3 border-2 border-red-700">
+                  <div class="flex justify-between items-start mb-2">
+                    <div>
+                      <div class="text-xl font-bold text-white">Mesa ${c.mesa_numero}</div>
+                      <div class="text-sm text-gray-400">Garçom: ${c.garcom_nome}</div>
+                      <div class="text-xs text-gray-500">${formatDate(c.data_abertura)}</div>
+                    </div>
+                    <div class="text-right">
+                      <div class="text-2xl font-bold text-red-400">${formatCurrency(c.total)}</div>
+                    </div>
+                  </div>
+                  <div class="flex gap-2 mt-3">
+                    <button onclick="verDetalhesComanda(${c.id})" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded">
+                      Ver Detalhes
+                    </button>
+                    <button onclick="fecharComanda(${c.id})" class="flex-1 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white px-4 py-2 rounded">
+                      Fechar Conta
+                    </button>
+                  </div>
+                </div>
+              `).join('')
+            }
+          </div>
+
+          <div>
+            <h3 class="text-xl font-bold mb-3 text-gray-400">Comandas Fechadas (Recentes)</h3>
+            ${comandasFechadas.slice(0, 5).map(c => `
+              <div class="bg-gray-800 rounded-lg p-3 mb-2 text-sm border border-gray-700">
+                <div class="flex justify-between">
+                  <div class="text-white">Mesa ${c.mesa_numero} - ${c.garcom_nome}</div>
+                  <div class="font-bold text-red-400">${formatCurrency(c.total)}</div>
+                </div>
+                <div class="text-xs text-gray-500">${c.forma_pagamento} - ${formatDate(c.data_fechamento)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderRelatoriosView() {
+      const app = document.getElementById('app');
+      const { resumo, vendas, produtosMaisVendidos } = state.relatorios;
+
+      app.innerHTML = `
+        <div class="min-h-screen p-4 bg-gradient-to-br from-black via-gray-900 to-red-900">
+          <div class="flex justify-between items-center mb-4">
+            <button onclick="changeView('home')" class="bg-gray-700 text-white px-4 py-2 rounded">← Voltar</button>
+            <button onclick="deslogar()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded">🔓 Deslogar</button>
+          </div>
+          <h2 class="text-2xl font-bold mb-4 text-white">📊 Relatórios de Vendas</h2>
+
+          <div class="bg-gray-800 p-4 rounded-lg mb-4 border border-red-900">
+            <h3 class="font-bold mb-3 text-white">Filtrar Período</h3>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label class="text-sm text-gray-400">Data Início</label>
+                <input type="date" id="dataInicio" value="${state.relatorios.dataInicio}" 
+                  class="w-full p-2 rounded bg-gray-700 text-white border border-gray-600">
+              </div>
+              <div>
+                <label class="text-sm text-gray-400">Data Fim</label>
+                <input type="date" id="dataFim" value="${state.relatorios.dataFim}"
+                  class="w-full p-2 rounded bg-gray-700 text-white border border-gray-600">
+              </div>
+              <div class="flex items-end">
+                <button onclick="atualizarRelatorios()" class="w-full bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white px-4 py-2 rounded">
+                  Atualizar
+                </button>
+              </div>
+            </div>
+          </div>
+
+          ${resumo ? `
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+              <div class="bg-gradient-to-br from-red-700 to-red-800 p-6 rounded-lg shadow-lg text-white border-2 border-red-600">
+                <div class="text-sm opacity-80">Total de Comandas</div>
+                <div class="text-3xl font-bold">${resumo.total_comandas || 0}</div>
+              </div>
+              <div class="bg-gradient-to-br from-green-700 to-green-800 p-6 rounded-lg shadow-lg text-white border-2 border-green-600">
+                <div class="text-sm opacity-80">Total em Vendas</div>
+                <div class="text-3xl font-bold">${formatCurrency(resumo.total_vendas)}</div>
+              </div>
+              <div class="bg-gradient-to-br from-blue-700 to-blue-800 p-6 rounded-lg shadow-lg text-white border-2 border-blue-600">
+                <div class="text-sm opacity-80">Ticket Médio</div>
+                <div class="text-3xl font-bold">${formatCurrency(resumo.ticket_medio)}</div>
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="bg-gray-800 p-4 rounded-lg mb-4 border border-red-900">
+            <h3 class="font-bold mb-3 text-white">📅 Vendas por Dia</h3>
+            ${vendas.length === 0 ? '<p class="text-gray-400">Nenhuma venda no período selecionado</p>' :
+              vendas.map(v => `
+                <div class="bg-gray-700 p-3 rounded mb-2 border border-gray-600">
+                  <div class="flex justify-between items-center mb-2">
+                    <div class="font-bold text-white">${formatDateOnly(v.data)}</div>
+                    <div class="text-xl font-bold text-red-400">${formatCurrency(v.total_vendas)}</div>
+                  </div>
+                  <div class="text-sm text-gray-300">
+                    ${v.total_comandas} comandas | 
+                    Dinheiro: ${formatCurrency(v.total_dinheiro || 0)} | 
+                    Cartão: ${formatCurrency((v.total_debito || 0) + (v.total_credito || 0))} | 
+                    PIX: ${formatCurrency(v.total_pix || 0)}
+                  </div>
+                </div>
+              `).join('')
+            }
+          </div>
+
+          <div class="bg-gray-800 p-4 rounded-lg border border-red-900">
+            <h3 class="font-bold mb-3 text-white">🏆 Produtos Mais Vendidos</h3>
+            ${produtosMaisVendidos.length === 0 ? '<p class="text-gray-400">Nenhum produto vendido no período</p>' :
+              produtosMaisVendidos.map((p, idx) => `
+                <div class="flex justify-between items-center p-2 border-b border-gray-700 last:border-0">
+                  <div class="flex items-center gap-3">
+                    <div class="text-2xl font-bold text-red-400">${idx + 1}º</div>
+                    <div>
+                      <div class="font-semibold text-white">${p.nome}</div>
+                      <div class="text-xs text-gray-400">${p.categoria}</div>
+                    </div>
+                  </div>
+                  <div class="text-right">
+                    <div class="font-bold text-white">${formatCurrency(p.total_vendido)}</div>
+                    <div class="text-xs text-gray-400">${p.quantidade_vendida} unid.</div>
+                  </div>
+                </div>
+              `).join('')
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function changeView(view) {
+      state.currentView = view;
+      if (view === 'relatorios') {
+        fetchRelatorios().then(render);
+      } else {
+        render();
+      }
+    }
+
+    function selectGarcom(id) {
+      state.selectedGarcom = id;
+      render();
+    }
+
+    function selectMesa(numero) {
+      state.selectedMesa = numero;
+      state.carrinho = [];
+      render();
+    }
+
+    function addToCart(produtoId) {
+      const produto = state.produtos.find(p => p.id === produtoId);
+      const existente = state.carrinho.find(item => item.produto_id === produtoId && !item.observacao);
+      
+      if (existente) {
+        existente.quantidade++;
+      } else {
+        const obs = prompt(`Produto: ${produto.nome}\nObservação (opcional):`);
+        state.carrinho.push({
+          produto_id: produto.id,
+          produto_nome: produto.nome,
+          quantidade: 1,
+          preco_unitario: produto.preco,
+          observacao: obs || null
+        });
+      }
+      render();
+    }
+
+    function removeFromCart(index) {
+      state.carrinho.splice(index, 1);
+      render();
+    }
+
+    async function finalizarPedido() {
+      if (state.carrinho.length === 0) {
+        alert('Carrinho vazio!');
+        return;
+      }
+
+      try {
+        const response = await fetch(`${API_URL}/comandas`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mesa_numero: state.selectedMesa,
+            garcom_id: state.selectedGarcom,
+            itens: state.carrinho
+          })
+        });
+
+        if (response.ok) {
+          alert('Pedido enviado com sucesso!');
+          state.carrinho = [];
+          state.selectedMesa = null;
+          await fetchData();
+          render();
+        } else {
+          alert('Erro ao enviar pedido');
+        }
+      } catch (error) {
+        console.error('Erro:', error);
+        alert('Erro ao enviar pedido');
+      }
+    }
+
+    async function verDetalhesComanda(id) {
+      try {
+        const response = await fetch(`${API_URL}/comandas/${id}`);
+        const comanda = await response.json();
+        
+        const detalhes = `
+━━━━━━━━━━━━━━━━━━━━━━━
+⚓ ÂNCORA DE PRAIA SECA
+COMANDA #${comanda.id}
+━━━━━━━━━━━━━━━━━━━━━━━
+Mesa: ${comanda.mesa_numero}
+Garçom: ${comanda.garcom_nome}
+Data: ${formatDate(comanda.data_abertura)}
+
+ITENS:
+${comanda.itens.map(item => 
+  `${item.quantidade}x ${item.produto_nome}\n   ${formatCurrency(item.preco_unitario)} x ${item.quantidade} = ${formatCurrency(item.preco_unitario * item.quantidade)}${item.observacao ? `\n   Obs: ${item.observacao}` : ''}`
+).join('\n\n')}
+
+━━━━━━━━━━━━━━━━━━━━━━━
+TOTAL: ${formatCurrency(comanda.total)}
+━━━━━━━━━━━━━━━━━━━━━━━
+        `;
+        
+        if (confirm(detalhes + '\n\nImprimir comanda?')) {
+          imprimirComanda(comanda);
+        }
+      } catch (error) {
+        console.error('Erro:', error);
+        alert('Erro ao carregar detalhes');
+      }
+    }
+
+    function imprimirComanda(comanda) {
+      const printWindow = window.open('', '', 'width=300,height=600');
+      printWindow.document.write(`
+        <html>
+        <head>
+          <title>Comanda #${comanda.id}</title>
+          <style>
+            body { font-family: 'Courier New', monospace; width: 80mm; margin: 0; padding: 10px; font-size: 12px; }
+            .center { text-align: center; }
+            .bold { font-weight: bold; }
+            .line { border-top: 1px dashed #000; margin: 5px 0; }
+            .item { margin: 5px 0; }
+          </style>
+        </head>
+        <body>
+          <div class="center bold" style="font-size: 14px;">⚓ ÂNCORA DE PRAIA SECA</div>
+          <div class="center">Restaurante - Lanchonete - Petiscaria</div>
+          <div class="line"></div>
+          <div><strong>COMANDA #${comanda.id}</strong></div>
+          <div>Mesa: ${comanda.mesa_numero}</div>
+          <div>Garçom: ${comanda.garcom_nome}</div>
+          <div>Data: ${formatDate(comanda.data_abertura)}</div>
+          <div class="line"></div>
+          <div class="bold">ITENS:</div>
+          ${comanda.itens.map(item => `
+            <div class="item">
+              ${item.quantidade}x ${item.produto_nome}<br>
+              ${formatCurrency(item.preco_unitario)} x ${item.quantidade} = ${formatCurrency(item.preco_unitario * item.quantidade)}
+              ${item.observacao ? `<br><small>Obs: ${item.observacao}</small>` : ''}
+            </div>
+          `).join('')}
+          <div class="line"></div>
+          <div class="bold center" style="font-size: 16px;">TOTAL: ${formatCurrency(comanda.total)}</div>
+          ${comanda.forma_pagamento ? `<div class="center">Pagamento: ${comanda.forma_pagamento}</div>` : ''}
+          <div class="line"></div>
+          <div class="center" style="font-size: 10px;">WhatsApp: (22) 99810-5909</div>
+          <div class="center" style="font-size: 10px;">Obrigado pela preferência!</div>
+        </body>
+        </html>
+      `);
+      printWindow.document.close();
+      setTimeout(() => {
+        printWindow.print();
+        printWindow.close();
+      }, 250);
+    }
+
+    async function fecharComanda(id) {
+      const comanda = state.comandas.find(c => c.id === id);
+      const formasPagamento = ['Dinheiro', 'Cartão Débito', 'Cartão Crédito', 'PIX', 'Vale Refeição'];
+      
+      const forma = prompt(`Fechar conta da Mesa ${comanda.mesa_numero}\nTotal: ${formatCurrency(comanda.total)}\n\nForma de pagamento:\n${formasPagamento.map((f, i) => `${i + 1}. ${f}`).join('\n')}\n\nDigite o número:`);
+      
+      if (!forma || forma < 1 || forma > formasPagamento.length) {
+        alert('Cancelado');
+        return;
+      }
+
+      try {
+        const response = await fetch(`${API_URL}/comandas/${id}/fechar`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            forma_pagamento: formasPagamento[parseInt(forma) - 1]
+          })
+        });
+
+        if (response.ok) {
+          const responseComanda = await fetch(`${API_URL}/comandas/${id}`);
+          const comandaCompleta = await responseComanda.json();
+          
+          alert('Conta fechada com sucesso!');
+          imprimirComanda(comandaCompleta);
+          await fetchData();
+          render();
+        } else {
+          alert('Erro ao fechar conta');
+        }
+      } catch (error) {
+        console.error('Erro:', error);
+        alert('Erro ao fechar conta');
+      }
+    }
+
+    async function atualizarRelatorios() {
+      state.relatorios.dataInicio = document.getElementById('dataInicio').value;
+      state.relatorios.dataFim = document.getElementById('dataFim').value;
+      await fetchRelatorios();
+      render();
+    }
+
+    function renderLoginView() {
+      const app = document.getElementById('app');
+      const destino = state.currentView === 'login' ? (state.loginDestino || 'admin') : 'admin';
+      
+      app.innerHTML = `
+        <div class="min-h-screen flex flex-col items-center justify-center p-4 bg-gradient-to-br from-red-900 via-gray-900 to-black">
+          <div class="bg-gray-800 rounded-lg shadow-2xl p-8 w-full max-w-md border-2 border-red-700">
+            <div class="text-center mb-6">
+              <div class="text-4xl mb-2">🔒</div>
+              <h2 class="text-2xl font-bold text-white">Área Restrita</h2>
+              <p class="text-gray-400 mt-2">Digite a senha para continuar</p>
+            </div>
+            
+            <form onsubmit="event.preventDefault(); verificarSenha();" class="space-y-4">
+              <div>
+                <label class="block text-sm font-medium text-gray-300 mb-2">Senha</label>
+                <input 
+                  type="password" 
+                  id="senhaInput" 
+                  placeholder="Digite a senha"
+                  class="w-full p-3 rounded bg-gray-700 text-white border border-gray-600 focus:border-red-500 focus:outline-none text-center text-2xl tracking-widest"
+                  autofocus
+                  maxlength="10"
+                />
+              </div>
+              
+              <button 
+                type="submit"
+                class="w-full bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white font-bold py-3 rounded-lg shadow-lg">
+                Entrar
+              </button>
+              
+              <button 
+                type="button"
+                onclick="cancelarLogin()"
+                class="w-full bg-gray-700 hover:bg-gray-600 text-white font-bold py-3 rounded-lg">
+                Cancelar
+              </button>
+            </form>
+            
+            <div class="mt-6 text-center">
+              <p class="text-xs text-gray-500">Apenas o proprietário tem acesso</p>
+            </div>
+          </div>
+        </div>
+      `;
+      
+      setTimeout(() => {
+        document.getElementById('senhaInput')?.focus();
+      }, 100);
+    }
+
+    function solicitarSenhaAdmin() {
+      if (state.autenticado) {
+        changeView('admin');
+      } else {
+        state.loginDestino = 'admin';
+        state.currentView = 'login';
+        render();
+      }
+    }
+
+    function solicitarSenhaRelatorios() {
+      if (state.autenticado) {
+        changeView('relatorios');
+      } else {
+        state.loginDestino = 'relatorios';
+        state.currentView = 'login';
+        render();
+      }
+    }
+
+    function verificarSenha() {
+      const senha = document.getElementById('senhaInput').value;
+      
+      if (senha === SENHA_ADMIN) {
+        state.autenticado = true;
+        const destino = state.loginDestino || 'admin';
+        
+        if (destino === 'relatorios') {
+          changeView('relatorios');
+        } else {
+          changeView('admin');
+        }
+      } else {
+        alert('❌ Senha incorreta! Tente novamente.');
+        document.getElementById('senhaInput').value = '';
+        document.getElementById('senhaInput').focus();
+      }
+    }
+
+    function cancelarLogin() {
+      state.loginDestino = null;
+      changeView('home');
+    }
+
+    function deslogar() {
+      state.autenticado = false;
+      state.loginDestino = null;
+      changeView('home');
+    }
+
+    fetchData().then(render);
+  </script>
+</body>
+</html>
